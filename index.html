@@ -1,0 +1,811 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="실시간 스마트폰 충전 효율 시뮬레이터 및 케이블 저항 분석 대시보드. 공학적 연산과 데이터 시각화를 제공합니다.">
+    <title>스마트폰 충전 효율 & 케이블 상태 분석 대시보드 (React)</title>
+    <!-- Google Fonts: Inter & Outfit -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    
+    <!-- Chart.js CDN -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+    <!-- React 18 & ReactDOM CDN -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+    
+    <!-- Babel Standalone CDN for JSX Compiling in browser -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+    <!-- React mount root node -->
+    <div id="root"></div>
+
+    <!-- React Application Implementation -->
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        function App() {
+            // --- 1. 기기 및 충전기 사양 설정 상태 (useState) ---
+            const [batteryCapacity, setBatteryCapacity] = useState(5000);
+            const [batteryVoltage, setBatteryVoltage] = useState(3.85);
+            const [chargerPower, setChargerPower] = useState(25);
+            const [chargerVoltage, setChargerVoltage] = useState(9);
+
+            // --- 2. 시뮬레이션 제어 상태 ---
+            const [isSimulating, setIsSimulating] = useState(false);
+            const [temp, setTemp] = useState(25);
+
+            // --- 3. 실시간 출력 계기판 상태 ---
+            const [voltage, setVoltage] = useState(0);
+            const [current, setCurrent] = useState(0);
+            const [power, setPower] = useState(0);
+
+            // --- 4. 누적 적분 에너지 상태 (persistent across start/stop) ---
+            const [accumulatedmAh, setAccumulatedmAh] = useState(0);
+            const [accumulatedmWh, setAccumulatedmWh] = useState(0);
+
+            // --- 5. 실시간 공학 진단 상태 ---
+            const [wLoss, setWLoss] = useState(0);
+            const [rLoss, setRLoss] = useState(0);
+            const [cableStatus, setCableStatus] = useState("Pending"); // "Good", "Normal", "Bad", "Pending"
+            const [cableDesc, setCableDesc] = useState("시뮬레이션을 시작하면 실시간 진단을 시작합니다.");
+            const [liveEfficiency, setLiveEfficiency] = useState(0);
+
+            // --- 6. 수동 효율 계산기 모달 상태 ---
+            const [isModalOpen, setIsModalOpen] = useState(false);
+            const [modalInputPower, setModalInputPower] = useState("");
+            const [modalOutputPower, setModalOutputPower] = useState("");
+            const [modalChargePercent, setModalChargePercent] = useState(100);
+            const [modalResult, setModalResult] = useState(null); // { efficiency, desc }
+
+            // --- Refs for Ticking Engine & Integration ---
+            const simIntervalId = useRef(null);
+            const elapsedSeconds = useRef(0);
+            const prevCurrent = useRef(0);
+            const prevPower = useRef(0);
+            
+            // Sync mutable refs to avoid stale closures in tick handler
+            const tempRef = useRef(25);
+            const chargerVoltageRef = useRef(9);
+            const chargerPowerRef = useRef(25);
+            const batteryCapacityRef = useRef(5000);
+            const batteryVoltageRef = useRef(3.85);
+
+            useEffect(() => { tempRef.current = temp; }, [temp]);
+            useEffect(() => { chargerVoltageRef.current = chargerVoltage; }, [chargerVoltage]);
+            useEffect(() => { chargerPowerRef.current = chargerPower; }, [chargerPower]);
+            useEffect(() => { batteryCapacityRef.current = batteryCapacity; }, [batteryCapacity]);
+            useEffect(() => { batteryVoltageRef.current = batteryVoltage; }, [batteryVoltage]);
+
+            // --- Chart.js Refs ---
+            const canvasRef = useRef(null);
+            const chartRef = useRef(null);
+            const chartDataPoints = useRef([]); // holds { x: temp, y: eff }
+
+            // Initialize Chart on mount
+            useEffect(() => {
+                const ctx = canvasRef.current.getContext("2d");
+                chartRef.current = new Chart(ctx, {
+                    type: "scatter",
+                    data: {
+                        datasets: [{
+                            label: "온도 대비 충전 효율 (%)",
+                            data: chartDataPoints.current,
+                            backgroundColor: "rgba(0, 240, 255, 0.75)",
+                            borderColor: "#00f0ff",
+                            borderWidth: 1.5,
+                            pointRadius: 5,
+                            pointHoverRadius: 8,
+                            showLine: false
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        scales: {
+                            x: {
+                                type: "linear",
+                                position: "bottom",
+                                min: 15,
+                                max: 65,
+                                title: {
+                                    display: true,
+                                    text: "기기 온도 (°C)",
+                                    color: "#94a3b8",
+                                    font: {
+                                        family: "Outfit",
+                                        size: 12,
+                                        weight: "600"
+                                    }
+                                },
+                                grid: { color: "rgba(255, 255, 255, 0.05)" },
+                                ticks: { color: "#94a3b8" }
+                            },
+                            y: {
+                                min: 40,
+                                max: 100,
+                                title: {
+                                    display: true,
+                                    text: "충전 효율 (%)",
+                                    color: "#94a3b8",
+                                    font: {
+                                        family: "Outfit",
+                                        size: 12,
+                                        weight: "600"
+                                    }
+                                },
+                                grid: { color: "rgba(255, 255, 255, 0.05)" },
+                                ticks: { color: "#94a3b8" }
+                            }
+                        },
+                        plugins: {
+                            legend: { display: false },
+                            tooltip: {
+                                backgroundColor: "rgba(17, 24, 39, 0.95)",
+                                titleColor: "#00f0ff",
+                                bodyColor: "#f1f5f9",
+                                borderColor: "rgba(255, 255, 255, 0.1)",
+                                borderWidth: 1,
+                                callbacks: {
+                                    label: function(context) {
+                                        return `온도: ${context.parsed.x.toFixed(1)}°C, 효율: ${context.parsed.y.toFixed(1)}%`;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+
+                return () => {
+                    if (chartRef.current) {
+                        chartRef.current.destroy();
+                    }
+                };
+            }, []);
+
+            // Clear interval on unmount
+            useEffect(() => {
+                return () => {
+                    if (simIntervalId.current) {
+                        clearInterval(simIntervalId.current);
+                    }
+                };
+            }, []);
+
+            // --- Simulation Tick Function ---
+            const simTick = () => {
+                elapsedSeconds.current++;
+
+                // 1. Temperature from manual input state
+                const currentTemp = tempRef.current;
+
+                // 2. Voltage (V): 8.9V ~ 9.1V micro fluctuation
+                const vBase = 9.0;
+                const vNoise = (Math.random() - 0.5) * 0.15; // +/- 0.075V
+                const voltageVal = Math.min(chargerVoltageRef.current, Math.max(0, vBase + vNoise));
+
+                // 3. Current (A): Initial 2.1A decaying to min 0.5A over time
+                const decayCurrent = 2.1 * Math.exp(-0.003 * elapsedSeconds.current);
+                const iNoise = (Math.random() - 0.5) * 0.03; // +/- 0.015A
+                let currentVal = Math.max(0.5, decayCurrent + iNoise);
+
+                // Limit current to charger capacity
+                const maxI = chargerPowerRef.current / voltageVal;
+                if (currentVal > maxI) {
+                    currentVal = maxI;
+                }
+
+                // 4. Power (W) = V * A
+                const powerVal = voltageVal * currentVal;
+
+                // 5. Thermal-dependent Efficiency (%) Model
+                const thermalDegradation = (currentTemp - 25) * 0.35;
+                const effNoise = (Math.random() - 0.5) * 0.4;
+                let efficiencyVal = 93.0 - thermalDegradation + effNoise;
+                efficiencyVal = Math.min(99.0, Math.max(40.0, efficiencyVal));
+
+                // 6. Loss calculations
+                const wLossVal = powerVal * (1 - (efficiencyVal / 100));
+                const rLossVal = wLossVal / (currentVal * currentVal);
+
+                // 7. Numerical Integration (Trapezoidal Rule)
+                // dt = 1 second
+                // 실시간 mAh 누적값 = 직전 누적값 + [ (직전 전류 + 현재 전류) / 2 ] * (1 / 3600) * 1000
+                // 실시간 mWh 누적값 = 직전 누적값 + [ (직전 전력 + 현재 전력) / 2 ] * (1 / 3600) * 1000
+                if (elapsedSeconds.current > 1) {
+                    const deltamAh = ((prevCurrent.current + currentVal) / 2) * (1 / 3600) * 1000;
+                    const deltamWh = ((prevPower.current + powerVal) / 2) * (1 / 3600) * 1000;
+
+                    setAccumulatedmAh(prev => prev + deltamAh);
+                    setAccumulatedmWh(prev => prev + deltamWh);
+                } else {
+                    // First tick initialization: integration begins from 0 but caches starting currents
+                    prevCurrent.current = currentVal;
+                    prevPower.current = powerVal;
+                }
+
+                // Cache values for next integration step
+                prevCurrent.current = currentVal;
+                prevPower.current = powerVal;
+
+                // --- Sync UI States ---
+                setVoltage(voltageVal);
+                setCurrent(currentVal);
+                setPower(powerVal);
+                setWLoss(wLossVal);
+                setRLoss(rLossVal);
+                setLiveEfficiency(efficiencyVal);
+
+                // Update Cable Status
+                if (rLossVal <= 0.35) {
+                    setCableStatus("Good");
+                    setCableDesc("케이블 저항이 매우 낮아 최적의 전력 전달 성능을 보입니다.");
+                } else if (rLossVal <= 0.75) {
+                    setCableStatus("Normal");
+                    setCableDesc("케이블 노후화 혹은 접촉 저항으로 인해 미세한 전력 손실이 발생합니다.");
+                } else {
+                    setCableStatus("Bad");
+                    setCableDesc("저항이 과도하게 높습니다! 정품 케이블 사용 권장 및 커넥터를 점검하세요.");
+                }
+
+                // Push new coordinate to chart points array
+                chartDataPoints.current.push({ x: currentTemp, y: parseFloat(efficiencyVal.toFixed(2)) });
+                if (chartDataPoints.current.length > 120) {
+                    chartDataPoints.current.shift();
+                }
+                if (chartRef.current) {
+                    chartRef.current.update("none");
+                }
+            };
+
+            // --- Toggle Simulation ---
+            const handleToggleSim = () => {
+                if (!isSimulating) {
+                    setIsSimulating(true);
+                    
+                    // Run initial tick immediately
+                    simTick();
+                    
+                    // Setup 1Hz timer
+                    simIntervalId.current = setInterval(simTick, 1000);
+                } else {
+                    setIsSimulating(false);
+                    if (simIntervalId.current) {
+                        clearInterval(simIntervalId.current);
+                        simIntervalId.current = null;
+                    }
+                }
+            };
+
+            // --- Reset Simulation ---
+            const handleResetSim = () => {
+                // Clear Interval
+                setIsSimulating(false);
+                if (simIntervalId.current) {
+                    clearInterval(simIntervalId.current);
+                    simIntervalId.current = null;
+                }
+
+                // Reset Engine variables
+                elapsedSeconds.current = 0;
+                prevCurrent.current = 0;
+                prevPower.current = 0;
+                chartDataPoints.current.length = 0;
+
+                // Reset display stats
+                setVoltage(0);
+                setCurrent(0);
+                setPower(0);
+                setAccumulatedmAh(0);
+                setAccumulatedmWh(0);
+                setWLoss(0);
+                setRLoss(0);
+                setLiveEfficiency(0);
+                setCableStatus("Pending");
+                setCableDesc("시뮬레이션을 시작하면 실시간 진단을 시작합니다.");
+
+                if (chartRef.current) {
+                    chartRef.current.update();
+                }
+            };
+
+            // --- Open Modal Calculator ---
+            const handleOpenModal = () => {
+                // Pre-fill input power (mAh * rated V = nominal energy capacity in mWh)
+                const prefilledEnergy = Math.round(batteryCapacity * batteryVoltage);
+                setModalInputPower(prefilledEnergy);
+                setModalOutputPower("");
+                setModalChargePercent(100);
+                setModalResult(null);
+                setIsModalOpen(true);
+            };
+
+            // --- Modal Calculator Efficiency Solver ---
+            const handleCalculateEfficiency = () => {
+                const inputPowerVal = parseFloat(modalInputPower);
+                const outputPowerVal = parseFloat(modalOutputPower);
+                const chargePercentVal = parseFloat(modalChargePercent);
+
+                if (isNaN(inputPowerVal) || inputPowerVal <= 0) {
+                    alert("입력 전력이 올바르지 않습니다. (0보다 큰 값을 입력하세요)");
+                    return;
+                }
+                if (isNaN(outputPowerVal) || outputPowerVal <= 0) {
+                    alert("출력 전력(공급 전하)이 올바르지 않습니다. (0보다 큰 값을 입력하세요)");
+                    return;
+                }
+                if (isNaN(chargePercentVal) || chargePercentVal <= 0 || chargePercentVal > 100) {
+                    alert("실제 충전량(%)은 1에서 100 사이의 숫자여야 합니다.");
+                    return;
+                }
+
+                // Efficiency math:
+                // Stored = Battery energy (Input Power, mWh) * (percent / 100)
+                // Efficiency = (Stored / Output Power) * 100
+                const storedEnergy = inputPowerVal * (chargePercentVal / 100);
+                const efficiency = (storedEnergy / outputPowerVal) * 100;
+
+                let statusDescription = "";
+                if (efficiency > 92) {
+                    statusDescription = "🏆 초고효율 상태입니다! 전력 손실이 매우 적고 어댑터 및 수신 회로의 정합성이 뛰어납니다.";
+                } else if (efficiency > 82) {
+                    statusDescription = "👍 양호한 상태입니다. 스마트 고속 충전 표준 범위에 속하며 열 손실이 적당한 수준입니다.";
+                } else if (efficiency > 70) {
+                    statusDescription = "⚠️ 일반적인 수준이지만, 효율이 약간 떨어집니다. 케이블 또는 충전 단자에 미세한 발열이나 부하가 생길 수 있습니다.";
+                } else {
+                    statusDescription = "🚨 저효율 충전 경고! 상당량의 에너지가 열로 소실되고 있습니다. 기기 접촉부를 청소하거나 정격 케이블 및 고출력 충전기를 사용하십시오.";
+                }
+
+                setModalResult({
+                    efficiency: efficiency.toFixed(1),
+                    desc: statusDescription
+                });
+            };
+
+            // Calculate current charge percent comparing accumulated integration mWh to design full capacity
+            const fullEnergyCapacitymWh = batteryCapacity * batteryVoltage;
+            const designChargePercent = fullEnergyCapacitymWh > 0 
+                ? Math.min(100.0, (accumulatedmWh / fullEnergyCapacitymWh) * 100)
+                : 0;
+
+            // Render percentage fills for metric progress bars
+            const maxV = chargerVoltage * 1.2 || 12;
+            const maxP = chargerPower * 1.2 || 30;
+            const pctV = Math.min(100, Math.max(0, (voltage / maxV) * 100));
+            const pctI = Math.min(100, Math.max(0, (current / 2.5) * 100));
+            const pctP = Math.min(100, Math.max(0, (power / maxP) * 100));
+            const pctT = Math.min(100, Math.max(0, ((temp - 20) / (60 - 20)) * 100));
+
+            return (
+                <React.Fragment>
+                    {/* 4. 실시간 스마트 경고 시스템 (배너) */}
+                    {temp >= 45.0 && (
+                        <div id="warning-banner" className="warning-banner">
+                            <span className="warning-icon">⚠️</span>
+                            <span className="warning-text">지금은 충전을 하면 안됩니다! 기기 온도가 너무 높습니다.</span>
+                        </div>
+                    )}
+
+                    <div className="app-container">
+                        {/* 헤더 영역 */}
+                        <header className="app-header">
+                            <div className="header-main">
+                                <div className="logo-area">
+                                    <div className="pulse-ring"></div>
+                                    <h1>Charge<span className="accent">Pulse</span></h1>
+                                    <span className="sub-badge">Engineering Dashboard</span>
+                                </div>
+                                <div className="status-indicator">
+                                    <span className={`status-dot ${isSimulating ? 'active' : ''}`}></span>
+                                    <span className="status-text">
+                                        {isSimulating ? "시뮬레이션 실행 중" : "시뮬레이션 대기 중"}
+                                    </span>
+                                </div>
+                            </div>
+                        </header>
+
+                        {/* 대시보드 본문 레이아웃 */}
+                        <main className="dashboard-grid">
+                            
+                            {/* 왼쪽 컬럼: 설정 및 제어 */}
+                            <section className="control-panel">
+                                {/* 1. 기기 및 충전기 사양 입력 카드 */}
+                                <div className="glass-card config-card">
+                                    <div className="card-header">
+                                        <span className="icon">🔌</span>
+                                        <h2>기기 및 충전기 사양</h2>
+                                    </div>
+                                    <div className="card-body">
+                                        <div className="input-group">
+                                            <label htmlFor="input-battery-capacity">배터리 설계 용량</label>
+                                            <div className="input-wrapper">
+                                                <input 
+                                                    type="number" 
+                                                    id="input-battery-capacity" 
+                                                    value={batteryCapacity} 
+                                                    onChange={(e) => setBatteryCapacity(parseFloat(e.target.value) || 0)}
+                                                    min="100" max="20000" step="50"
+                                                />
+                                                <span className="unit">mAh</span>
+                                            </div>
+                                        </div>
+                                        <div className="input-group">
+                                            <label htmlFor="input-battery-voltage">배터리 정격 전압</label>
+                                            <div className="input-wrapper">
+                                                <input 
+                                                    type="number" 
+                                                    id="input-battery-voltage" 
+                                                    value={batteryVoltage}
+                                                    onChange={(e) => setBatteryVoltage(parseFloat(e.target.value) || 0)}
+                                                    min="1.0" max="5.0" step="0.01"
+                                                />
+                                                <span className="unit">V</span>
+                                            </div>
+                                        </div>
+                                        <div className="input-group">
+                                            <label htmlFor="input-charger-power">충전기 최대 출력 전력</label>
+                                            <div className="input-wrapper">
+                                                <input 
+                                                    type="number" 
+                                                    id="input-charger-power" 
+                                                    value={chargerPower}
+                                                    onChange={(e) => setChargerPower(parseFloat(e.target.value) || 0)}
+                                                    min="5" max="240" step="1"
+                                                />
+                                                <span className="unit">W</span>
+                                            </div>
+                                        </div>
+                                        <div className="input-group">
+                                            <label htmlFor="input-charger-voltage">충전기 지원 최대 전압</label>
+                                            <div className="input-wrapper">
+                                                <input 
+                                                    type="number" 
+                                                    id="input-charger-voltage" 
+                                                    value={chargerVoltage}
+                                                    onChange={(e) => setChargerVoltage(parseFloat(e.target.value) || 0)}
+                                                    min="5" max="48" step="1"
+                                                />
+                                                <span className="unit">V</span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                {/* 2. 하이브리드 시뮬레이션 시스템 제어 카드 */}
+                                <div class="glass-card simulation-card">
+                                    <div class="card-header">
+                                        <span class="icon">⚡</span>
+                                        <h2>시뮬레이션 제어</h2>
+                                    </div>
+                                    <div class="card-body">
+                                        <button 
+                                            id="btn-toggle-sim" 
+                                            className={`btn btn-block ${isSimulating ? 'btn-secondary' : 'btn-primary'}`}
+                                            onClick={handleToggleSim}
+                                        >
+                                            <span className="btn-icon">{isSimulating ? "■" : "▶"}</span>
+                                            <span>{isSimulating ? "시뮬레이션 중지" : "시뮬레이션 시작"}</span>
+                                        </button>
+                                        <button 
+                                            id="btn-reset-sim" 
+                                            className="btn btn-secondary btn-block"
+                                            onClick={handleResetSim}
+                                            style={{marginTop: "0.5rem"}}
+                                        >
+                                            <span>🔄</span> 초기화
+                                        </button>
+
+                                        <div class="slider-group">
+                                            <div class="slider-header">
+                                                <label htmlFor="slider-temp">실시간 온도 설정 (수동)</label>
+                                                <span id="temp-display" className="highlight-val">{temp.toFixed(1)} °C</span>
+                                            </div>
+                                            <input 
+                                                type="range" 
+                                                id="slider-temp" 
+                                                min="20" max="60" 
+                                                value={temp} 
+                                                step="0.5" 
+                                                className="custom-range"
+                                                onChange={(e) => setTemp(parseFloat(e.target.value))}
+                                            />
+                                            <div class="slider-labels">
+                                                <span>20°C</span>
+                                                <span>45°C (경고)</span>
+                                                <span>60°C</span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                {/* 5. 수동 효율 계산기 열기 버튼 카드 */}
+                                <div class="glass-card calculator-trigger-card">
+                                    <div class="card-header">
+                                        <span class="icon">🧮</span>
+                                        <h2>수동 효율 분석기</h2>
+                                    </div>
+                                    <div class="card-body">
+                                        <p class="card-desc">충전 전후 측정값을 수동으로 입력하여 충전기 실효 효율을 바로 연산합니다.</p>
+                                        <button id="btn-open-calc" className="btn btn-glow btn-block" onClick={handleOpenModal}>
+                                            <span>🚀</span> 수동 효율 계산기 열기
+                                        </button>
+                                    </div>
+                                </div>
+                            </section>
+
+                            {/* 오른쪽 컬럼: 실시간 대시보드 출력 */}
+                            <section className="display-panel">
+                                
+                                {/* 섹션 A: 실시간 계기판 (디지털 형태) */}
+                                <div className="glass-card display-card">
+                                    <div className="card-header">
+                                        <span className="icon">📊</span>
+                                        <h2>섹션 A: 실시간 계기판 (Live Meter)</h2>
+                                    </div>
+                                    <div className="grid-metrics">
+                                        {/* 전압 */}
+                                        <div className="metric-box box-cyan">
+                                            <span className="metric-label">전압 (Voltage)</span>
+                                            <div className="metric-val" id="metric-voltage">
+                                                {voltage.toFixed(2)} <span className="metric-unit">V</span>
+                                            </div>
+                                            <div className="metric-sub-bar">
+                                                <div className="bar-fill" id="bar-voltage" style={{width: `${pctV}%`}}></div>
+                                            </div>
+                                        </div>
+                                        {/* 전류 */}
+                                        <div className="metric-box box-blue">
+                                            <span className="metric-label">전류 (Current)</span>
+                                            <div className="metric-val" id="metric-current">
+                                                {current.toFixed(2)} <span className="metric-unit">A</span>
+                                            </div>
+                                            <div className="metric-sub-bar">
+                                                <div className="bar-fill" id="bar-current" style={{width: `${pctI}%`}}></div>
+                                            </div>
+                                        </div>
+                                        {/* 전력 */}
+                                        <div className="metric-box box-purple">
+                                            <span className="metric-label">전력 (Power)</span>
+                                            <div className="metric-val" id="metric-power">
+                                                {power.toFixed(2)} <span className="metric-unit">W</span>
+                                            </div>
+                                            <div className="metric-sub-bar">
+                                                <div className="bar-fill" id="bar-power" style={{width: `${pctP}%`}}></div>
+                                            </div>
+                                        </div>
+                                        {/* 온도 */}
+                                        <div className={`metric-box box-red ${temp >= 45.0 ? 'temp-danger' : ''}`} id="metric-temp-box">
+                                            <span className="metric-label">온도 (Temperature)</span>
+                                            <div className="metric-val" id="metric-temp">
+                                                {temp.toFixed(1)} <span className="metric-unit">°C</span>
+                                            </div>
+                                            <div className="metric-sub-bar">
+                                                <div className="bar-fill" id="bar-temp" style={{width: `${pctT}%`}}></div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div className="grid-sub-row">
+                                    {/* 섹션 B: 누적 에너지 카드 */}
+                                    <div className="glass-card cumulative-card">
+                                        <div className="card-header">
+                                            <span className="icon">🔋</span>
+                                            <h2>섹션 B: 누적 에너지 (Integrated Energy)</h2>
+                                        </div>
+                                        <div className="cumulative-body">
+
+                                            {/* 누적 수치 행 */}
+                                            <div className="cum-row">
+                                                <div className="cum-item">
+                                                    <span className="cum-label">누적 전류량 (mAh)</span>
+                                                    <div className="cum-val" id="cum-mah">
+                                                        {accumulatedmAh.toFixed(2)} <span className="cum-unit">mAh</span>
+                                                    </div>
+                                                </div>
+                                                <div className="cum-item">
+                                                    <span className="cum-label">누적 전력량 (mWh)</span>
+                                                    <div className="cum-val" id="cum-mwh">
+                                                        {accumulatedmWh.toFixed(2)} <span className="cum-unit">mWh</span>
+                                                    </div>
+                                                </div>
+                                            </div>
+
+                                            {/* 배터리 충전 진척도 바 */}
+                                            <div className="charge-progress-container">
+                                                <div className="progress-info">
+                                                    <span>배터리 완충률 대비</span>
+                                                    <span id="charge-percent">{designChargePercent.toFixed(2)} %</span>
+                                                </div>
+                                                <div className="progress-bar-bg">
+                                                    <div className="progress-bar-fill" id="charge-progress-fill" style={{width: `${designChargePercent}%`}}></div>
+                                                </div>
+                                            </div>
+
+                                            {/* 실시간 숫자가 포함된 적분 공식 칩 */}
+                                            <div className="formula-section">
+                                                <div className="formula-chips">
+                                                    <div className="formula-chip">
+                                                        <span className="math-symbol">∫</span>
+                                                        <span className="math-term">I dt</span>
+                                                        <span className="math-equals">=</span>
+                                                        <span className="math-result">{accumulatedmAh.toFixed(2)}</span>
+                                                        <span className="math-unit">mAh</span>
+                                                    </div>
+                                                    <div className="formula-chip">
+                                                        <span className="math-symbol">∫</span>
+                                                        <span className="math-term">W dt</span>
+                                                        <span className="math-equals">=</span>
+                                                        <span className="math-result">{accumulatedmWh.toFixed(2)}</span>
+                                                        <span className="math-unit">mWh</span>
+                                                    </div>
+                                                </div>
+                                            </div>
+
+                                        </div>
+                                    </div>
+
+                                    {/* 섹션 C: 고급 공학 연산 및 진단 카드 */}
+                                    <div className="glass-card diagnosis-card">
+                                        <div className="card-header">
+                                            <span className="icon">🛡️</span>
+                                            <h2>고급 공학 진단 (Cable & Loss)</h2>
+                                        </div>
+                                        <div className="diagnosis-body">
+                                            <div className="diag-metric">
+                                                <div className="diag-item">
+                                                    <span className="diag-label">실시간 손실 전력 (W_loss)</span>
+                                                    <div className="diag-val" id="val-wloss">
+                                                        {wLoss.toFixed(2)} <span className="diag-unit">W</span>
+                                                    </div>
+                                                </div>
+                                                <div className="diag-item">
+                                                    <span className="diag-label">실시간 손실 저항 (R_loss)</span>
+                                                    <div className="diag-val" id="val-rloss">
+                                                        {rLoss.toFixed(3)} <span className="diag-unit">Ω</span>
+                                                    </div>
+                                                </div>
+                                            </div>
+
+                                            {/* 케이블 진단 표시 */}
+                                            <div className="cable-diagnosis-box">
+                                                <span className="diag-title">케이블 건강도 분석</span>
+                                                <div className="status-container">
+                                                    <div className={`cable-status-badge ${
+                                                        cableStatus === 'Good' ? 'status-good' : 
+                                                        cableStatus === 'Normal' ? 'status-normal' : 
+                                                        cableStatus === 'Bad' ? 'status-bad' : ''
+                                                    }`} id="cable-status" style={cableStatus === 'Pending' ? {backgroundColor: 'rgba(255, 255, 255, 0.03)', borderColor: 'var(--border-glass)', color: 'var(--text-muted)'} : {}}>
+                                                        {cableStatus === 'Pending' ? '분석 대기' : 
+                                                         cableStatus === 'Good' ? '좋음' : 
+                                                         cableStatus === 'Normal' ? '보통' : '나쁨'}
+                                                    </div>
+                                                    <span className="cable-desc" id="cable-desc">{cableDesc}</span>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                {/* 섹션 D: 발열-효율 상관관계 그래프 */}
+                                <div className="glass-card chart-card">
+                                    <div className="card-header header-chart">
+                                        <div>
+                                            <span className="icon">📈</span>
+                                            <h2>온도-효율 실시간 상관관계 (T-Efficiency Scatter)</h2>
+                                        </div>
+                                        <div className="chart-legend">
+                                            <span className="legend-dot"></span>
+                                            <span className="legend-text" id="live-efficiency-text">
+                                                실시간 효율: {liveEfficiency.toFixed(1)}%
+                                            </span>
+                                        </div>
+                                    </div>
+                                    <div className="chart-container">
+                                        <canvas ref={canvasRef} id="efficiencyChart"></canvas>
+                                    </div>
+                                </div>
+
+                            </section>
+                        </main>
+                    </div>
+
+                    {/* 5. 팝업창 방식 수동 효율 계산기 모달 */}
+                    {isModalOpen && (
+                        <div id="modal-overlay" className="modal-overlay" onClick={(e) => {if(e.target.id === 'modal-overlay') setIsModalOpen(false);}}>
+                            <div className="modal-container glass-card">
+                                <button id="btn-close-modal" className="btn-close" aria-label="닫기" onClick={() => setIsModalOpen(false)}>&times;</button>
+                                <div className="modal-header">
+                                    <span class="icon">🧮</span>
+                                    <h2>수동 충전 효율 계산기</h2>
+                                </div>
+                                <div className="modal-body">
+                                    <p className="modal-desc">
+                                        측정 장비 혹은 충전 이력을 기반으로 효율을 계산합니다.<br/>
+                                        <small>* 입력 전력은 현재 설정된 스마트폰 배터리 규격(mAh &times; V)으로 자동 대입되었습니다.</small>
+                                    </p>
+
+                                    <div className="modal-form">
+                                        <div className="input-group">
+                                            <label htmlFor="modal-input-power">입력 전력 (배터리 공칭 에너지 용량)</label>
+                                            <div className="input-wrapper">
+                                                <input 
+                                                    type="number" 
+                                                    id="modal-input-power" 
+                                                    value={modalInputPower}
+                                                    onChange={(e) => setModalInputPower(e.target.value)}
+                                                    step="1"
+                                                />
+                                                <span className="unit">mWh</span>
+                                            </div>
+                                        </div>
+                                        <div className="input-group">
+                                            <label htmlFor="modal-output-power">출력 전력 (충전기 공급 총 에너지)</label>
+                                            <div className="input-wrapper">
+                                                <input 
+                                                    type="number" 
+                                                    id="modal-output-power" 
+                                                    value={modalOutputPower}
+                                                    onChange={(e) => setModalOutputPower(e.target.value)}
+                                                    placeholder="예: 22000" 
+                                                    step="1"
+                                                />
+                                                <span className="unit">mWh</span>
+                                            </div>
+                                        </div>
+                                        <div className="input-group">
+                                            <label htmlFor="modal-charge-percent">실제 충전량 (%)</label>
+                                            <div className="input-wrapper">
+                                                <input 
+                                                    type="number" 
+                                                    id="modal-charge-percent" 
+                                                    value={modalChargePercent}
+                                                    onChange={(e) => setModalChargePercent(e.target.value)}
+                                                    placeholder="예: 80" 
+                                                    min="1" max="100"
+                                                />
+                                                <span className="unit">%</span>
+                                            </div>
+                                        </div>
+
+                                        <button 
+                                            id="btn-calculate-efficiency" 
+                                            className="btn btn-primary btn-block"
+                                            onClick={handleCalculateEfficiency}
+                                        >
+                                            ⚡ 효율 계산하기
+                                        </button>
+                                    </div>
+
+                                    {/* 계산 결과 영역 */}
+                                    {modalResult && (
+                                        <div id="calc-result-box" className="calc-result-box">
+                                            <div className="result-divider"></div>
+                                            <div className="result-title">연산된 충전 효율 결과</div>
+                                            <div className="result-val" id="calc-efficiency-val">{modalResult.efficiency}%</div>
+                                            <div className="result-explanation" id="calc-result-desc">
+                                                {modalResult.desc}
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        </div>
+                    )}
+                </React.Fragment>
+            );
+        }
+
+        // Mount React Application to target DOM node
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
